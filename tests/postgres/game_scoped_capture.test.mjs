@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {performance} from 'node:perf_hooks';
 import {canonical,digest,asRole,appendGeneration,commitGeneration} from './harness.mjs';
 import {openGameCaptureApplicationDatabase as openCaptureApplicationDatabase,openCaptureApplicationDatabase as openLegacyDatabase,addMembers,captureRequest,applicationRequest,serviceV2,
-        memberProof,commonFact,stepPayload,commitStep,readApplication,sealApplication,registerApplication} from './capture_application_harness.mjs';
+        memberProof,commonFact,stepPayload,commitStep,readApplication,sealApplication,registerApplication,registrationSourceMigration} from './capture_application_harness.mjs';
 
 
 test('28,736-row ledger backfill and reads stay scoped before work limits and network pages',async()=>{
@@ -121,6 +121,67 @@ async function prepare(db,game,{facts={}}={}) {
 }
 const register=(db,{request,seal},watermark=seal.source_watermark)=>serviceV2(db,'selflearn_journal_register_capture_application_v3',
   [canonical(request),canonical(seal),watermark]);
+
+test('scoped registration reuses source bytes with the same authority, ACK and timeout', async () => {
+  const db=await openCaptureApplicationDatabase({fastRegistration:false});
+  try {
+    await db.exec(await readFile(new URL('../../supabase/migrations/20261123200127_bound_scoped_capture_registration_timeout.sql',import.meta.url),'utf8'));
+    const [member]=await addMembers(db,50,{player:'selected',line:()=>40});
+    const app=await prepare(db,'G1',{facts:{selected:commonFact(memberProof(member,captureRequest()))}});
+    const invalid=structuredClone(app);
+    const group=invalid.seal.groups[0];
+    group.fact.source_observations['nflverse.stats_player'].observation_id=digest('wrong-source');
+    group.fact_id=digest(group.fact);
+    delete invalid.seal.seal_id;
+    invalid.seal.seal_id=digest(invalid.seal);
+    const preflight=async()=>{
+      await assert.rejects(register(db,invalid), error=>error.code==='PT422'&&error.message==='invalid_capture_application');
+      assert.equal((await db.query('select count(*)::integer n from selflearn_private.capture_applications_v2')).rows[0].n,0);
+    };
+    const run=async()=>{
+      await db.exec('begin');
+      try { return await register(db,app); }
+      finally { await db.exec('rollback'); }
+    };
+    const stable=({recorded_utc, application_seq, registration_id, ...ack})=>ack;
+    const actualConfig=async()=>(await db.query("select proconfig from pg_proc where oid='public.selflearn_journal_register_capture_application_v3(text,text,text)'::regprocedure")).rows[0].proconfig;
+    const config=await actualConfig();
+    assert.ok(config.includes('statement_timeout=18s'));
+    await preflight();
+    const before=await run();
+    await db.exec(await readFile(registrationSourceMigration,'utf8'));
+    assert.deepEqual(await actualConfig(),config);
+    await preflight();
+    const after=await register(db,app);
+    assert.deepEqual(stable(after),stable(before));
+    assert.equal(after.member_count,50);
+    assert.equal(after.group_count,1);
+    assert.deepEqual(await register(db,app,'0'),after);
+    const warmed=await serviceV2(db,'selflearn_journal_prepare_capture_membership_v3',[2026,'[6]',canonical(scope('G1'))]);
+    assert.equal(warmed.cache_id,app.cert.cache_id);
+    assert.equal(warmed.policy_id,app.cert.policy_id);
+  } finally { await db.close(); }
+});
+
+test('999 published forecasts register once across whole-group batches', async () => {
+  const db = await openCaptureApplicationDatabase();
+  try {
+    const capture = captureRequest();
+    const members = await addMembers(db, 999, {player: i => 'selected-' + (i % 27), line: i => i + 40});
+    const facts = Object.fromEntries(members.map(member => {
+      const proof = memberProof(member, capture);
+      return [proof.observation.measurement.canonical_contract[2], commonFact(proof)];
+    }));
+    const app = await prepare(db, 'G1', {facts});
+    assert.deepEqual(app.seal.batches.map(batch => batch.member_count), [481, 481, 37]);
+    const ack = await register(db, app);
+    assert.equal(ack.member_count, 999);
+    assert.equal(ack.group_count, 27);
+    assert.deepEqual(await register(db, app, '0'), ack);
+    const {rows} = await db.query('select count(*)::integer n from selflearn_private.capture_applications_v2');
+    assert.equal(rows[0].n, 1);
+  } finally { await db.close(); }
+});
 
 test('game-scoped original registration, indexed reads, immutable membership, and cross-game source reuse',async()=>{
   const db=await openCaptureApplicationDatabase();
