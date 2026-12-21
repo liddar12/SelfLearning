@@ -36,6 +36,47 @@ class FakeStore:
                  "outcomes": asdict(self.outcomes[p.id]) if p.id in self.outcomes else None}
                 for p in list(self.predictions.values())[-limit:][::-1]]
 
+
+    def list_with_outcomes(self, *, task=None, limit=1000):
+        if not 1 <= limit <= 5000:
+            raise ValueError("limit must be between 1 and 5000")
+        items = []
+        for p in sorted(self.predictions.values(), key=lambda x: x.id):
+            if task is not None and p.task != task:
+                continue
+            items.append({
+                **asdict(p),
+                "received_at": datetime.now(timezone.utc).isoformat(),
+                "outcomes": asdict(self.outcomes[p.id]) if p.id in self.outcomes else None,
+            })
+            if len(items) >= limit:
+                break
+        return items
+
+    def nfl_evaluation_summary(self):
+        if hasattr(self, "nfl_eval_summary") and self.nfl_eval_summary is not None:
+            return deepcopy(self.nfl_eval_summary)
+        return {
+            "version": 1,
+            "overall": {
+                "total_receipts": 0, "total_games_with_receipts": 0,
+                "n_final": 0, "n_void": 0, "hits": 0, "n_scorable": 0,
+                "sum_brier": 0.0, "sum_log_loss": 0.0, "n_correct": 0,
+            },
+            "calibration_bins": [],
+            "by_week": [],
+            "applications": {
+                "total_applications": 0, "distinct_games": 0,
+                "complete_success_apps": 0, "games_complete_success": 0,
+                "no_supported_membership_apps": 0, "games_no_supported_membership": 0,
+                "pending_apps": 0,
+            },
+            "timestamps": {
+                "latest_receipt_utc": None, "latest_revision_utc": None,
+                "latest_application_utc": None, "latest_application_result_utc": None,
+            },
+        }
+
     def request(self, method, path, *, data=None, raw=None, content_type=None, binary=False):
         if path == "/storage/v1/bucket/selflearn-intake":
             return self.private_bucket

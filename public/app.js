@@ -4,6 +4,7 @@
   let ownerKey = '';
   let generation = 0;
   const forecastTrace = createNFLTraceUI({ document, request, epoch: () => generation, unlocked: () => Boolean(ownerKey) });
+  const evalPanels = typeof createEvalPanelsUI === 'function' ? createEvalPanelsUI({ document, request, epoch: () => generation, unlocked: () => Boolean(ownerKey), notice, refresh }) : { load() {}, reset() {} };
   $('mcp-url').textContent = `${location.origin}/mcp`;
   function notice(message, error = false) {
     $('notice').textContent = message;
@@ -19,6 +20,7 @@
     $('records').textContent = 'Workspace locked. No private records are displayed.';
     $('uploads').textContent = 'Unlock to view private uploads.';
     forecastTrace.reset();
+    evalPanels.reset();
     notice('Workspace locked. Your access key and displayed data have been cleared.');
   }
   async function request(path, options = {}, binary = false) {
@@ -96,6 +98,7 @@
       $('access-form').hidden = true; $('connected').hidden = false;
       document.querySelectorAll('[data-private]').forEach(el => { el.disabled = false; });
       forecastTrace.load();
+      evalPanels.load();
       notice('Connected to the shared store. Automatic learning and model promotion are off.');
     } catch (error) { if (epoch === generation) { lock(); notice(error.message, true); } }
     finally { if (epoch === generation) $('unlock').disabled = false; }

@@ -7,12 +7,13 @@
   <title>SelfLearning · Control room</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/nfl-trace.js" defer></script>
+  <script src="/eval-panels.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
   <header class="topbar">
     <a class="brand" href="#overview"><span class="brand-mark" aria-hidden="true">sl.</span>SelfLearning</a>
-    <nav aria-label="Main navigation"><a href="#overview">Overview</a><a href="#forecast-trace">NFL trace</a><a href="#intake">Intake</a><a href="#connect">Connect</a></nav>
+    <nav aria-label="Main navigation"><a href="#overview">Overview</a><a href="#nfl-evaluation">NFL eval</a><a href="#forecast-lab">Forecast lab</a><a href="#forecast-trace">NFL trace</a><a href="#intake">Intake</a><a href="#connect">Connect</a></nav>
     <span class="badge">L0 · Observe only</span>
   </header>
   <main>
@@ -39,6 +40,48 @@
       <div class="section-heading"><div><p class="eyebrow">SHARED MEMORY</p><h2 id="records-heading">Recent predictions</h2></div><span class="muted">Latest 25 records</span></div>
       <div id="records" class="empty">Unlock to inspect real records. No example results or fabricated accuracy are shown.</div>
     </section>
+    <section id="nfl-evaluation" class="panel" aria-labelledby="nfl-eval-heading">
+      <div class="section-heading"><div><p class="eyebrow">NFL 2026 SHADOW EVALUATION &amp; COVERAGE</p><h2 id="nfl-eval-heading">Live NFL coverage &amp; shadow metrics</h2></div><span id="nfl-eval-badge" class="badge">Shadow only · corrections_mode: off</span></div>
+      <p id="nfl-eval-notice">Per-week capture coverage, outcome application health, and shadow Brier/calibration metrics on graded FINAL receipts.</p>
+      <div id="nfl-eval-summary" class="empty">Unlock to inspect NFL 2026 shadow evaluation and coverage.</div>
+      <div id="nfl-eval-weeks" class="table-wrap"></div>
+    </section>
+    <section id="forecast-lab" class="panel" aria-labelledby="lab-heading">
+      <div class="section-heading"><div><p class="eyebrow">GENERAL-PURPOSE SELF-LEARNING</p><h2 id="lab-heading">Forecast lab &amp; calibration</h2></div><span class="badge">Any question · any domain</span></div>
+      <p>Log binary probability forecasts on any question or domain, record outcomes, evaluate Brier/ECE by domain, and test selflearn-core calibration.</p>
+      <div class="two-column">
+        <form id="lab-predict-form">
+          <h3>Log prediction</h3>
+          <label for="lab-domain">Domain</label><input id="lab-domain" maxlength="60" placeholder="e.g. soccer, macro, geopolitics, general" required disabled data-private>
+          <label for="lab-question">Question</label><input id="lab-question" maxlength="240" placeholder="e.g. Will Team X finish bottom 3?" required disabled data-private>
+          <label for="lab-prob">Probability (0 to 1)</label><input id="lab-prob" type="number" min="0" max="1" step="0.01" value="0.50" required disabled data-private>
+          <label for="lab-model">Model version</label><input id="lab-model" maxlength="80" value="manual-v1" required disabled data-private>
+          <button type="submit" disabled data-private>Log prediction</button>
+        </form>
+        <form id="lab-outcome-form">
+          <h3>Record outcome</h3>
+          <label for="lab-outcome-id">Prediction ID</label><input id="lab-outcome-id" maxlength="200" placeholder="Paste recorded prediction ID" required disabled data-private>
+          <label for="lab-outcome-hit">Outcome</label><select id="lab-outcome-hit" disabled data-private><option value="true">Hit (occurred)</option><option value="false">Miss (did not occur)</option></select>
+          <label for="lab-outcome-notes">Source / notes (optional)</label><input id="lab-outcome-notes" maxlength="200" placeholder="Verifiable resolution source" disabled data-private>
+          <button type="submit" disabled data-private>Record outcome</button>
+        </form>
+      </div>
+      <h4>Domain evaluation</h4>
+      <form id="eval-filter-form" class="input-row">
+        <input id="eval-domain" maxlength="100" placeholder="Filter domain (optional)" disabled data-private>
+        <input id="eval-task" maxlength="100" placeholder="Filter task (optional)" disabled data-private>
+        <button type="submit" class="secondary" disabled data-private>Evaluate</button>
+      </form>
+      <div id="eval-results" class="empty">Unlock to compute live Brier score, log loss, and calibration across domains.</div>
+      <h4>Calibration tester</h4>
+      <form id="calibrate-form" class="input-row">
+        <input id="cal-prob" type="number" min="0" max="1" step="0.01" value="0.65" required disabled data-private>
+        <input id="cal-domain" maxlength="100" placeholder="Domain (optional)" disabled data-private>
+        <select id="cal-method" disabled data-private><option value="auto">auto</option><option value="platt">platt</option><option value="isotonic">isotonic</option></select>
+        <button type="submit" disabled data-private>Calibrate</button>
+      </form>
+      <div id="cal-result" class="empty small">Enter a raw probability after unlocking to test calibration.</div>
+    </section>
     <section id="forecast-trace" class="panel" aria-labelledby="trace-heading">
       <p class="eyebrow">FROZEN FORECAST EVIDENCE / READ ONLY</p><h2 id="trace-heading">NFL forecast trace</h2>
       <p>Search internal receipt, contract or event IDs. This journal is separate from imported predictions above. Management MCP connectivity does not verify this learning loop.</p>
@@ -61,7 +104,7 @@
     <section class="panel" id="connect" aria-labelledby="connect-heading">
       <div class="section-heading"><div><p class="eyebrow">ONE ENGINE, MANY ADAPTERS</p><h2 id="connect-heading">Connect through MCP</h2></div><span class="badge">Read-only tools</span></div>
       <p>For clients that support Streamable HTTP with a custom bearer header. OAuth-only clients need additional integration.</p>
-      <dl class="connection"><dt>Endpoint</dt><dd><code id="mcp-url">/mcp</code></dd><dt>Authentication</dt><dd><code>Authorization: Bearer &lt;owner access key&gt;</code></dd><dt>Tools</dt><dd><code>get_status</code>, <code>list_tasks</code>, <code>list_predictions</code>, <code>get_nfl_forecast_trace</code></dd></dl>
+      <dl class="connection"><dt>Endpoint</dt><dd><code id="mcp-url">/mcp</code></dd><dt>Authentication</dt><dd><code>Authorization: Bearer &lt;owner access key&gt;</code></dd><dt>Tools</dt><dd><code>get_status</code>, <code>list_tasks</code>, <code>list_predictions</code>, <code>get_nfl_forecast_trace</code>, <code>evaluate_predictions</code>, <code>calibrate_probability</code></dd></dl>
       <div class="roadmap"><div><span class="pill ready">Implemented</span><h3>Shared foundation</h3><p>Protected API and read tools. Durable store readiness is checked after unlocking.</p></div><div><span class="pill">Next</span><h3>NFL2026 adapter</h3><p>Frozen pre-kickoff snapshots, verified settlement, and versioned evaluation. Production connection not verified.</p></div><div><span class="pill">Later</span><h3>Cross-domain learning</h3><p>Task-specific scoring, candidates, held-out tests, and approved model releases. No universal model is implied.</p></div></div>
     </section>
     <footer>SelfLearning · A reusable engine, not a promise of prediction accuracy.<br>Vercel application / Supabase persistence · NFL2026 production is unchanged.</footer>

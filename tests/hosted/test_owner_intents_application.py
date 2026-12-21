@@ -140,7 +140,7 @@ def test_persisted_intents_do_not_add_mcp_mutations(runtime):
              json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         assert response.status_code == 200
         tools = response.json()["result"]["tools"]
-        assert {tool["name"] for tool in tools} == {"get_status", "list_tasks", "list_predictions", "get_nfl_forecast_trace"}
+        assert {tool["name"] for tool in tools} == {"get_status", "list_tasks", "list_predictions", "get_nfl_forecast_trace", "evaluate_predictions", "calibrate_probability"}
         assert all(tool["annotations"]["readOnlyHint"] is True for tool in tools)
 
 

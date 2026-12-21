@@ -40,6 +40,8 @@ from .publication_worker_routes import select_worker_factory, register_worker_ro
 from .owner_intents import register_owner_intent_routes
 from . import private_uploads
 from . import nfl_trace
+from . import evaluation
+from . import nfl_evaluation
 
 ROOT = Path(__file__).resolve().parents[2]
 BUCKET = "selflearn-intake"
@@ -313,6 +315,20 @@ def create_app(*, store=None, env=None, journal_factory=None, capture_factory=No
         result = journal_view(lambda snapshot: nfl_trace.forecast_trace(snapshot, receipt_id))
         return result if result is not None else {"found": False, "read_only": True}
 
+    @mcp.tool(annotations=read_only)
+    def evaluate_predictions(domain: str = "", task: str = "", limit: int = 1000) -> dict:
+        """Compute Brier score, log loss, ECE, Wilson 95% CI, and domain/task breakdowns on stored predictions."""
+        if not 1 <= limit <= 5000:
+            raise ValueError("limit must be between 1 and 5000")
+        return evaluation.evaluate_store(db(), domain=domain or None, task=task or None, limit=limit)
+
+    @mcp.tool(annotations=read_only)
+    def calibrate_probability(probability: float, domain: str = "", task: str = "", method: str = "auto") -> dict:
+        """Return a calibrated probability using selflearn-core isotonic/Platt calibration when enough resolved data exists."""
+        return evaluation.calibrate_from_store(
+            db(), probability=probability, domain=domain or None, task=task or None, method=method
+        )
+
     mcp_app = mcp.streamable_http_app(
         stateless_http=True, json_response=True, max_request_body_size=256 * 1024,
         transport_security=TransportSecuritySettings(allowed_hosts=sorted(hosts), allowed_origins=sorted(origins)))
@@ -371,6 +387,10 @@ def create_app(*, store=None, env=None, journal_factory=None, capture_factory=No
     def trace_javascript():
         return FileResponse(ROOT / "public/nfl-trace.js", media_type="text/javascript")
 
+    @app.get("/eval-panels.js", include_in_schema=False)
+    def eval_javascript():
+        return FileResponse(ROOT / "public/eval-panels.js", media_type="text/javascript")
+
     @app.get("/style.css", include_in_schema=False)
     def stylesheet():
         return FileResponse(ROOT / "public/style.css", media_type="text/css")
@@ -392,6 +412,49 @@ def create_app(*, store=None, env=None, journal_factory=None, capture_factory=No
         if not 1 <= limit <= 100:
             raise HTTPException(422, "limit must be between 1 and 100")
         return {"records": db().recent(limit)}
+
+    @app.get("/api/evaluate")
+    def evaluate(domain: str | None = None, task: str | None = None, limit: int = 1000):
+        if not 1 <= limit <= 5000:
+            raise HTTPException(422, "limit must be between 1 and 5000")
+        if domain is not None and len(domain) > 100:
+            raise HTTPException(422, "domain is too long")
+        if task is not None and len(task) > 100:
+            raise HTTPException(422, "task is too long")
+        return evaluation.evaluate_store(db(), domain=domain, task=task, limit=limit)
+
+    @app.post("/api/calibrate")
+    async def calibrate(request: Request):
+        from starlette.concurrency import run_in_threadpool
+        data = await body(request)
+        if not isinstance(data, dict) or "probability" not in data:
+            raise HTTPException(422, "probability is required")
+        allowed = {"probability", "domain", "task", "method"}
+        if set(data) - allowed:
+            raise HTTPException(422, "Unknown calibration fields")
+        domain = data.get("domain")
+        task = data.get("task")
+        method = data.get("method", "auto")
+        if domain is not None and (not isinstance(domain, str) or len(domain) > 100):
+            raise HTTPException(422, "domain must be a short string")
+        if task is not None and (not isinstance(task, str) or len(task) > 100):
+            raise HTTPException(422, "task must be a short string")
+        try:
+            return await run_in_threadpool(
+                evaluation.calibrate_from_store,
+                db(),
+                probability=data["probability"],
+                domain=domain,
+                task=task,
+                method=method,
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    @app.get("/api/v1/nfl/evaluation")
+    def nfl_evaluation_view():
+        raw = db().nfl_evaluation_summary()
+        return nfl_evaluation.build_nfl_evaluation(raw, env=env)
 
     @app.get("/api/v1/nfl/forecasts")
     def nfl_forecasts(query: str = "", limit: int = 25):
