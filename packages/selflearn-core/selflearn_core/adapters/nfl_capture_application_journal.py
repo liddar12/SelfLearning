@@ -12,6 +12,7 @@ import math
 import time
 
 from . import nfl_capture_application_v2 as V
+from .nfl_capture_source_cache import CaptureForecastSourceCache
 from . import nfl_capture_application_contracts as C
 from . import nfl_capture_delivery_journal as D
 from ..probability_receipts import fingerprint
@@ -30,12 +31,18 @@ class CaptureApplicationBudgetExceeded(TimeoutError):
 
 
 class NFLCaptureApplicationJournal(D.NFLCaptureDeliveryJournal):
-    def __init__(self, *args, max_run_seconds=None, monotonic=time.monotonic, **kwargs):
+    def __init__(self, url, key, *, max_run_seconds=None, monotonic=time.monotonic,
+                 forecast_source_cache=None, **kwargs):
         if (not callable(monotonic) or (max_run_seconds is not None
                 and (type(max_run_seconds) not in (int, float) or not math.isfinite(max_run_seconds)
                      or not 0 < max_run_seconds <= 45))):
             raise ValueError("invalid_capture_application_operation_budget")
-        super().__init__(*args, **kwargs)
+        if forecast_source_cache is not None and type(forecast_source_cache) is not CaptureForecastSourceCache:
+            raise ValueError("invalid_capture_forecast_source_cache")
+        super().__init__(url, key, **kwargs)
+        self._forecast_source_cache = (forecast_source_cache if forecast_source_cache is not None
+                                       and forecast_source_cache.matches_backend(url, key) else None)
+        self._prepared_forecast_scope = None
         self._operation_started = None
         if max_run_seconds is not None:
             # Fixed per-instance/per-operation deadline. Never mutate another
@@ -286,17 +293,32 @@ class NFLCaptureApplicationJournal(D.NFLCaptureDeliveryJournal):
         return super()._rpc(operation, data)
 
     def _load_observed_game_snapshot(self, game_scope, watermark=None):
-        scope = V.scope_from_document(game_scope).document()
+        identity = V.scope_from_document(game_scope)
+        scope = identity.document()
+        prepared, cache = self._prepared_forecast_scope, self._forecast_source_cache
+        staged_prefix = None
+
         def read(view, *, watermark=None):
+            nonlocal staged_prefix
             selected_view = "game_generations" if view == "generations" else view
             # Historical corrections are separate from the forecast membership cap.
             maximum_rows = {"generations": 256, "receipts": 10000}.get(view, 100000)
             # Largest measured scoped game exceeds 64 MiB after JSON escaping.
             max_mib = 80 if view == "generations" else 64
-            return self._read(selected_view, key=V.bounded(scope, 1024), watermark=watermark,
-                              rpc_operation="read_game", max_rows=maximum_rows,
-                              max_bytes=max_mib * 1024 * 1024)
-        return self._load_observed_snapshot(watermark, read=read, game_scope=scope)
+            def fetch(**cursor):
+                return self._read(selected_view, key=V.bounded(scope, 1024), watermark=watermark,
+                                  rpc_operation="read_game", max_rows=maximum_rows,
+                                  max_bytes=max_mib * 1024 * 1024, **cursor)
+            if (view == "generations" and cache is not None and prepared is not None
+                    and prepared[0] == identity and watermark is not None and prepared[2] <= V.sequence(watermark)):
+                rows, fence, staged_prefix = cache.read_generation_rows(prepared, watermark, fetch)
+                return rows, fence
+            return fetch()
+
+        snapshot = self._load_observed_snapshot(watermark, read=read, game_scope=scope)
+        if staged_prefix is not None:
+            cache.remember_generation_rows(staged_prefix)
+        return snapshot
 
     def read_observed_game_snapshot(self, game_scope):
         """Read complete selected-game history at one global fence, in SQL."""
@@ -306,6 +328,16 @@ class NFLCaptureApplicationJournal(D.NFLCaptureDeliveryJournal):
         """Transfer newly decoded scoped data to one trusted server operation."""
         scope = V.scope_from_document(game_scope)
         return V._OwnedGameSnapshot(self._load_observed_game_snapshot(scope.document()), scope)
+
+    def _get_scoped_source_objects(self, object_ids, *, watermark, game_scope):
+        """Read exact sources for a fresh scoped snapshot under its current policy."""
+        prepared, snapshot = self._prepared_forecast_scope, self._observed_snapshot
+        if (self._forecast_source_cache is None or prepared is None or snapshot is None
+                or snapshot["watermark"] != watermark or snapshot.get("game_scope") != game_scope
+                or prepared[0] != V.scope_from_document(game_scope) or prepared[2] > V.sequence(watermark)):
+            return self.get_objects(object_ids, watermark=watermark)
+        self._validate_object_ids(object_ids)
+        return self._forecast_source_cache.read(prepared[:2], object_ids, watermark, self._read_object_batch)
 
     def prepare_capture_generation_proofs(self, game_scope, *, check=None):
         """Resume DB-verified envelope proofs, one bounded generation per RPC.
@@ -360,6 +392,7 @@ class NFLCaptureApplicationJournal(D.NFLCaptureDeliveryJournal):
         returned metadata is a performance hint, not a replacement for the
         subsequent complete snapshot, raw bind, membership check or CAS.
         """
+        self._prepared_forecast_scope = None
         C.integer(season, 2000, 2100)
         if (type(weeks) is not list or not 1 <= len(weeks) <= 18
                 or any(type(week) is not int or not 1 <= week <= 18 for week in weeks)
@@ -388,13 +421,15 @@ class NFLCaptureApplicationJournal(D.NFLCaptureDeliveryJournal):
                     or type(result["season"]) is not int or result["season"] != season
                     or V.bounded(result["weeks"], 1024) != V.bounded(weeks, 1024)):
                 raise ValueError("invalid_capture_application_cache_ack")
-            V.sequence(result["authority_watermark"])
+            authority = V.sequence(result["authority_watermark"])
             for key in ("policy_id", "cache_id", "membership_id"):
                 D._hash(result[key])
             C.integer(result["member_count"], 0, V.MAX_MEMBERS)
             C.integer(result["group_count"], 0, min(V.MAX_GROUPS, result["member_count"]))
             if bool(result["member_count"]) != bool(result["group_count"]):
                 raise ValueError("capture_application_cache_count_mismatch")
+            if scope is not None:
+                self._prepared_forecast_scope = (V.scope_from_document(scope), result["policy_id"], authority)
             return result
         except (ValueError, TypeError, KeyError, OverflowError):
             raise StoreError(502) from None

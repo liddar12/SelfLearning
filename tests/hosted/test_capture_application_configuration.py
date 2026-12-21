@@ -42,6 +42,13 @@ def test_explicit_v2_factory_opens_without_network_or_unrelated_legacy_probes(re
         assert isinstance(receiver, CaptureApplicationReceiver)
         assert isinstance(receiver.journal, NFLCaptureApplicationJournal)
         assert receiver.destination_id == config.DESTINATION_ID and receiver.producer_id == config.PRODUCER_ID
+        sources = receiver.journal._forecast_source_cache
+        assert sources is not None
+    with factory() as receiver:
+        assert receiver.journal._forecast_source_cache is sources
+    different_factory, _ = config.select_capture_factory({**ENV, "SELFLEARN_CAPTURE_PROTOCOL": "v2"})
+    with different_factory() as receiver:
+        assert receiver.journal._forecast_source_cache is not sources
     assert requests.calls == []
     assert info["working_learning_loop"] is info["production_connection_verified"] is False
     assert info["model_adoption"] == "unverified"
