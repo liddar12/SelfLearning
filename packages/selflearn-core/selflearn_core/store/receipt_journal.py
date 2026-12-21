@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import sqlite3
 
 from ..probability_receipts import fingerprint, instant, validate_probability_receipt
@@ -15,6 +16,19 @@ from ..outcome_revisions import validate_journal_resolution
 
 class JournalConflict(ValueError):
     """An immutable ID was reused or a correction did not extend the head."""
+
+
+_NFL_SOURCE_PAGE_SIZE = 256
+_SHA256 = re.compile(r"sha256:[0-9a-f]{64}\Z")
+
+
+def nfl_source_id_batches(source_ids):
+    if type(source_ids) is not list or any(type(value) is not str or not _SHA256.fullmatch(value)
+                                          for value in source_ids):
+        raise ValueError("invalid_nfl_source_receipt_ids")
+    ids = sorted(set(source_ids))
+    for start in range(0, len(ids), _NFL_SOURCE_PAGE_SIZE):
+        yield ids[start:start + _NFL_SOURCE_PAGE_SIZE]
 
 
 def _json(value):
@@ -234,6 +248,24 @@ class ReceiptJournal:
     def receipts(self):
         return [json.loads(row["payload"]) for row in self._db.execute(
             "SELECT payload FROM receipt_journal_receipts ORDER BY receipt_id")]
+
+    def nfl_source_receipts(self, source_ids):
+        """Return sealed NFL leg receipts whose producer IDs already exist."""
+        rows = []
+        owns_read = not self._db.in_transaction
+        if owns_read:
+            self._db.execute("BEGIN")
+        try:
+            for batch in nfl_source_id_batches(source_ids):
+                placeholders = ",".join("?" for _ in batch)
+                rows.extend(json.loads(row["payload"]) for row in self._db.execute(
+                    "SELECT payload FROM receipt_journal_receipts "
+                    f"WHERE domain='nfl' AND task='nfl.parlay_leg' AND source_receipt_id IN ({placeholders})",
+                    batch))
+        finally:
+            if owns_read:
+                self._db.rollback()
+        return sorted(rows, key=lambda row: row["receipt_id"])
 
     def append_resolution(self, resolution, *, revision_id, supersedes=None, reason=None):
         with self._db:

@@ -240,6 +240,29 @@ def test_receipt_identity_must_match_lookup_not_only_the_row_payload():
         db.get_receipt(True)
 
 
+def test_nfl_source_receipt_batches_share_one_watermark():
+    ids = ["sha256:" + str(index).zfill(64) for index in range(257)]
+    first = reseal(receipt("first"), domain="nfl", task="nfl.parlay_leg", source_receipt_id=ids[0])
+    last = reseal(receipt("last"), domain="nfl", task="nfl.parlay_leg", source_receipt_id=ids[-1])
+    db, transport = journal([page([receipt_row(first)]), page([receipt_row(last, "3")])])
+    assert db.nfl_source_receipts(ids[::-1]) == sorted([first, last], key=lambda row: row["receipt_id"])
+    calls = [kwargs["data"] for _, _, kwargs in transport.calls]
+    assert [call["p_view"] for call in calls] == ["nfl_source_receipts", "nfl_source_receipts"]
+    assert [json.loads(call["p_key"]) for call in calls] == [ids[:256], ids[256:]]
+    assert [call["p_watermark"] for call in calls] == [None, "100"]
+
+
+def test_nfl_source_receipts_reject_out_of_scope_rows_and_never_fall_back():
+    other_namespace = receipt("same-source")
+    identity = other_namespace["source_receipt_id"]
+    other_source = reseal(receipt("wrong-source"), domain="nfl", task="nfl.parlay_leg")
+    for response in (page([receipt_row(other_namespace)]), page([receipt_row(other_source)]), StoreError(503)):
+        db, transport = journal([response])
+        with pytest.raises(StoreError):
+            db.nfl_source_receipts([identity])
+        assert [call[2]["data"]["p_view"] for call in transport.calls] == ["nfl_source_receipts"]
+
+
 @pytest.mark.parametrize("mutator", [
     lambda row: {**row, "object_id": fingerprint("wrong")},
     lambda row: {**row, "kind": "unknown"},
