@@ -12,7 +12,7 @@ import re
 
 from ..outcome_revisions import validate_journal_resolution
 from ..probability_receipts import fingerprint, instant, validate_probability_receipt
-from .receipt_journal import JournalConflict
+from .receipt_journal import JournalConflict, nfl_source_id_batches
 from .supabase_store import StoreConflict, StoreError, SupabaseStore
 
 
@@ -377,6 +377,22 @@ class SupabaseReceiptJournal:
         result = self._receipt_rows(rows)
         # Match the local backend's deterministic ordering, independently of
         # insertion order used by the server's safe pagination cursor.
+        return sorted(result, key=lambda row: row["receipt_id"])
+
+    def nfl_source_receipts(self, source_ids):
+        """Resolve exact first captures at one durable journal watermark."""
+        result, watermark = [], None
+        for batch in nfl_source_id_batches(source_ids):
+            wanted = set(batch)
+            rows, watermark = self._read("nfl_source_receipts", key=_canonical(batch),
+                                         watermark=watermark, max_rows=len(batch))
+            receipts = self._receipt_rows(rows)
+            if any((row["domain"], row["task"]) != ("nfl", "nfl.parlay_leg")
+                   or row["source_receipt_id"] not in wanted for row in receipts):
+                raise StoreError(502)
+            result.extend(receipts)
+        if len({row["receipt_id"] for row in result}) != len(result):
+            raise StoreError(502)
         return sorted(result, key=lambda row: row["receipt_id"])
 
     @classmethod

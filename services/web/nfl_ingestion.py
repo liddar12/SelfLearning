@@ -51,7 +51,10 @@ def finalize_generation(journal, object_id):
         return {**committed, "receipts": [{**row, "status": "duplicate"}
                                          for row in committed["receipts"]]}
     doc = validate_generation(journal, object_id)
-    batch = adapt_prospective(journal_docs=[doc], existing_receipts=journal.receipts())
+    # Only sealed receipts with a matching source ID can affect the adapter's
+    # immutable first-capture comparison. Invalid IDs still reach validation.
+    source_ids = [row["receipt_id"] for row in doc["receipts"] if HASH.fullmatch(row["receipt_id"])]
+    batch = adapt_prospective(journal_docs=[doc], existing_receipts=journal.nfl_source_receipts(source_ids))
     rejected = []
     for row in batch["rejections"]:
         if not isinstance(row.get("source_receipt_id"), str):

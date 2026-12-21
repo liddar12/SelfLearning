@@ -9,7 +9,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from selflearn_core.adapters.nfl_generation import MANIFEST_KEYS
-from selflearn_core.probability_receipts import fingerprint
+from selflearn_core.adapters.nfl import adapt_prospective
+from selflearn_core.probability_receipts import fingerprint, seal_receipt
 from selflearn_core.store.receipt_journal import ReceiptJournal
 from services.web.application import create_app
 from services.web.security import MAX_LEARNING_JSON
@@ -49,6 +50,42 @@ def upload_all(client):
     finalize = load("finalize_request.json")
     response = post(client, "/api/v1/nfl/generations", finalize)
     return acks, response
+
+
+@pytest.mark.parametrize("conflicting", [False, True])
+def test_finalize_uses_only_matching_immutable_first_captures(tmp_path, conflicting):
+    document = load("generation_envelope.json")["payload"]
+    original, = adapt_prospective(journal_docs=[document])["receipts"]
+
+    def changed(receipt, **updates):
+        return seal_receipt({**{k: v for k, v in receipt.items() if k != "receipt_id"}, **updates})
+
+    original = changed(original, first_seen_utc=original["forecast_created_utc"])
+    other_namespace = changed(original, domain="unrelated")
+    prior = changed(original, event_id="nfl:2026:game:unexpected") if conflicting else original
+    history = [other_namespace, prior]
+    legacy = adapt_prospective(journal_docs=[document], existing_receipts=history)
+    path = tmp_path / "scoped.sqlite"
+    with ReceiptJournal(path) as journal:
+        for row in history:
+            assert journal.append_receipt(row)
+
+    class ScopedOnly(ReceiptJournal):
+        def receipts(self):
+            raise AssertionError("Enrollment must not scan journal history")
+
+    with TestClient(create_app(store=FakeStore(), env=ENV, journal_factory=lambda: ScopedOnly(path))) as client:
+        _, response = upload_all(client)
+    assert response.status_code == 200, response.text
+    ack = response.json()
+    assert {row["receipt_id"] for row in ack["receipts"]} == {row["receipt_id"] for row in legacy["receipts"]}
+    assert ack["rejections"] == legacy["rejections"]
+    if conflicting:
+        assert ack["rejections"] == [{"source_receipt_id": prior["source_receipt_id"],
+                                     "reason": "existing_receipt_conflict"}]
+    else:
+        assert ack["receipts"] == [{"source_receipt_id": prior["source_receipt_id"], "receipt_id": prior["receipt_id"],
+                                   "status": "duplicate"}]
 
 
 def test_fixture_hashes_and_manifest_keys_match_engine_canon():
