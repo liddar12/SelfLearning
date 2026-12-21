@@ -31,7 +31,8 @@ export async function openCaptureApplicationDatabase() {
   }
 }
 
-export async function openGameCaptureApplicationDatabase({fastBatch=true}={}) {
+export const registrationSourceMigration = new URL('../../supabase/migrations/20261221175811_reuse_registration_source_index_bytes.sql', import.meta.url);
+export async function openGameCaptureApplicationDatabase({fastBatch=true, fastRegistration=true}={}) {
   const db = await openCaptureApplicationDatabase();
   try {
     await db.exec(await readFile(new URL('../../supabase/migrations/20261118192717_nfl_roster_capture_provenance.sql', import.meta.url), 'utf8'));
@@ -42,6 +43,7 @@ export async function openGameCaptureApplicationDatabase({fastBatch=true}={}) {
     await db.exec(await readFile(new URL('../../supabase/migrations/20261123191542_nfl_game_source_index_equality.sql', import.meta.url), 'utf8'));
     await db.exec(await readFile(new URL('../../supabase/migrations/20261124160359_bundle_validated_capture_application_reads.sql', import.meta.url), 'utf8'));
     await db.exec(await readFile(new URL('../../supabase/migrations/20261124144414_bound_scoped_capture_commit_timeout.sql', import.meta.url), 'utf8'));
+    if (fastRegistration) await db.exec(await readFile(registrationSourceMigration, 'utf8'));
     return db;
   } catch (error) { await db.close(); throw error; }
 }
