@@ -64,10 +64,15 @@ class NativeCollectionTests(unittest.TestCase):
             if safe_roles != 3:
                 raise RuntimeError("Unsafe native fixture role state")
             db.execute(native.MIGRATION.read_text(encoding="utf-8"))
+            db.execute((MIGRATION.parent / "20261015233134_observed_journal_v1.sql").read_text(encoding="utf-8"))
             for name in JOB_MIGRATIONS:
                 db.execute((MIGRATION.parent / name).read_text(encoding="utf-8"))
             db.execute(MIGRATION.read_text(encoding="utf-8"))
             db.execute(PUBLICATION_MIGRATION.read_text(encoding="utf-8"))
+            # The same indexed read path and journal tail used by hosted intake.
+            for name in ("20261124143736_bound_shared_observed_journal_reads.sql",
+                         "20261221180819_bound_legacy_forecast_journal_reads.sql"):
+                db.execute((MIGRATION.parent / name).read_text(encoding="utf-8"))
 
     def call_as(self, role, operation, data):
         sql = self.driver.sql
