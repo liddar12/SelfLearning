@@ -18,6 +18,7 @@ from .supabase_store import StoreConflict, StoreError, SupabaseStore
 
 _HASH = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _SEQUENCE = re.compile(r"(?:0|[1-9][0-9]*)\Z")
+_MAX_OBJECT_BATCH_BYTES = 128 * 1024 * 1024
 _RPC = {
     "receipt": "selflearn_journal_append_receipt_v1",
     "object": "selflearn_journal_append_object_v1",
@@ -186,13 +187,16 @@ class SupabaseReceiptJournal:
         return int(value)
 
     def _read(self, view, *, key=None, watermark=None, rpc_operation="read", max_rows=None, max_bytes=None,
-              row_decoder=None, max_page_bytes=None):
-        """Read an entire bounded-keyset view at one server-pinned watermark."""
+              row_decoder=None, max_page_bytes=None, after=None):
+        """Read a bounded-keyset view at one server-pinned watermark."""
         if key is not None and not isinstance(key, str):
             raise ValueError("journal_read_key_must_be_text")
         if watermark is not None:
             self._sequence(watermark)
-        rows, after, total_bytes = [], None, 0
+        if after is not None:
+            if watermark is None or self._sequence(after) > self._sequence(watermark):
+                raise StoreError(502)
+        rows, total_bytes = [], 0
         # A generation contains the entire producer document and may be close
         # to the 3 MiB request boundary. Count-bounded pages of 500 such rows
         # would exceed the transport's 8 MiB response cap by orders of magnitude.
@@ -339,10 +343,17 @@ class SupabaseReceiptJournal:
         reads retain their original behavior. Returned wrappers retain the
         canonical payload identity and database-owned received timestamp.
         """
+        return self._read_object_batch(object_ids, watermark=watermark)
+
+    @staticmethod
+    def _validate_object_ids(object_ids):
         if (type(object_ids) is not list or len(object_ids) > 256
                 or any(not _hash(oid) for oid in object_ids)
                 or len(set(object_ids)) != len(object_ids)):
             raise ValueError("invalid_journal_object_id_set")
+
+    def _read_object_batch(self, object_ids, *, watermark, on_validated_row=None):
+        self._validate_object_ids(object_ids)
         if watermark is not None:
             self._sequence(watermark)
         if not object_ids:
@@ -352,11 +363,13 @@ class SupabaseReceiptJournal:
             if row.get("object_id") not in wanted or row.get("object_id") in seen:
                 raise StoreError(502)
             result = self._object_row(row)
+            if on_validated_row is not None:
+                on_validated_row(row)
             seen.add(result["object_id"])
             return result
         rows, _ = self._read("objects", key=_canonical(sorted(wanted)), watermark=watermark,
                              rpc_operation="objects", max_rows=len(wanted),
-                             max_bytes=128 * 1024 * 1024, row_decoder=decode, max_page_bytes=6 * 1024 * 1024)
+                             max_bytes=_MAX_OBJECT_BATCH_BYTES, row_decoder=decode, max_page_bytes=6 * 1024 * 1024)
         if seen != wanted:
             raise StoreError(502)
         return sorted(rows, key=lambda row: row["object_id"])

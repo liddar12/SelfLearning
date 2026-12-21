@@ -14,6 +14,8 @@ import sys
 import pytest
 
 from selflearn_core.adapters import nfl_capture_application_v2 as V
+from selflearn_core.adapters.nfl_capture_application_journal import NFLCaptureApplicationJournal
+from selflearn_core.adapters.nfl_capture_source_cache import CaptureForecastSourceCache
 from selflearn_core.adapters.nfl_capture_delivery_journal import make_capture_delivery_request
 from selflearn_core.probability_receipts import fingerprint
 from selflearn_core.evidence_chunks import make_chunk
@@ -248,6 +250,83 @@ def test_membership_change_terminalizes_without_private_storage_and_other_scope_
             for target in (path, step):
                 assert other.get(target, headers=headers()).status_code == 404
             assert other.post(step, json={}, headers=headers()).status_code == 404
+    assert journal.read_observed_snapshot()["observations"] == []
+
+
+def test_warm_scoped_reader_rechecks_authority_and_commits_once(journal, application_bridge, raw_producer):
+    initial(journal, raw_producer)
+    legacy, chunks = raw_request(raw_producer["captures"][0])
+    scope = V.CaptureGameScope(2026, 6, "G1").document()
+    request = V.make_request(legacy["capture_request"], game_scope=scope)
+    origin, secret = "https://offline.supabase.invalid", "sb_secret_application_fixture_only"
+    cache = CaptureForecastSourceCache(origin, secret)
+
+    def command_port():
+        return NFLCaptureApplicationJournal(origin, secret, transport=application_bridge,
+            forecast_source_cache=cache)
+
+    receiver, _, _ = actual_receiver(command_port(), application_bridge)
+    path = BASE + "/" + request["application_id"]
+    with api_client(receiver) as client:
+        stage_http(client, chunks)
+        start = len(application_bridge.calls)
+        ack = registration(client, request)
+        begin = len(application_bridge.calls)
+        receiver.journal = command_port()
+        step = path + "/steps/" + ack["next_step_id"]
+        response = client.post(step, json={}, headers=headers())
+        assert response.status_code == 200, response.text
+        end = len(application_bridge.calls)
+        def reads(a, b, view):
+            return [c["data"] for c in application_bridge.calls[a:b] if c["data"].get("p_view") == view]
+
+        original = json.loads(reads(start, begin, "objects")[0]["p_key"])
+        anchors = json.loads(reads(begin, end, "objects")[0]["p_key"])
+        assert len(original) == 4 and len(anchors) == 1 and anchors[0] in original
+        assert reads(start, begin, "game_generations")[0]["p_after"] is None
+        assert int(reads(begin, end, "game_generations")[0]["p_after"]) > 0
+        for view in ("receipts", "revisions", "observations"):
+            assert reads(begin, end, view), view
+        terminal = client.get(path + "?view=terminal", headers=headers()).json()["records"][0]
+        assert terminal["processing_complete"] is True
+        assert terminal["counts"]["accepted_members"] == 4
+        assert terminal["counts"]["committed_batches"] == 1
+        receiver.journal = command_port()
+        assert client.post(step, json={}, headers=headers()).json() == response.json()
+        assert client.get(path + "?view=terminal", headers=headers()).json()["records"][0] == terminal
+
+
+def test_warm_scoped_generation_reader_detects_new_forecasts_before_grading(journal, application_bridge, raw_producer):
+    initial(journal, raw_producer)
+    legacy, chunks = raw_request(raw_producer["captures"][0])
+    scope = V.CaptureGameScope(2026, 6, "G1").document()
+    request = V.make_request(legacy["capture_request"], game_scope=scope)
+    origin, secret = "https://offline.supabase.invalid", "sb_secret_application_fixture_only"
+    cache = CaptureForecastSourceCache(origin, secret)
+
+    def command_port():
+        return NFLCaptureApplicationJournal(origin, secret, transport=application_bridge,
+            forecast_source_cache=cache)
+
+    receiver, storage, _ = actual_receiver(command_port(), application_bridge)
+    path = BASE + "/" + request["application_id"]
+    with api_client(receiver) as client:
+        stage_http(client, chunks)
+        ack = registration(client, request)
+        assert ack["member_count"] == 4
+        expand(journal, raw_producer)
+        receiver.journal = command_port()
+        begin, storage_before = len(application_bridge.calls), len(storage.calls)
+        response = client.post(path + "/steps/" + ack["next_step_id"], json={}, headers=headers())
+        assert response.status_code == 200, response.text
+        result = response.json()["result"]
+        assert result["status"] == "not_applied" and result["added_observations"] == result["added_revisions"] == 0
+        assert len(storage.calls) == storage_before
+        generation_reads = [call["data"] for call in application_bridge.calls[begin:]
+                            if call["data"].get("p_view") == "game_generations"]
+        assert generation_reads and generation_reads[0]["p_after"] is None
+    terminal = journal.get_capture_application(request["application_id"])["terminal"]
+    assert terminal["status"] == "incomplete_membership_changed"
     assert journal.read_observed_snapshot()["observations"] == []
 
 

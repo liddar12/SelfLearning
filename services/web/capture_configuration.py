@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 
 from selflearn_core.adapters.nfl_capture_delivery_journal import NFLCaptureDeliveryJournal
 from selflearn_core.adapters.nfl_capture_application_journal import NFLCaptureApplicationJournal
+from selflearn_core.adapters.nfl_capture_source_cache import CaptureForecastSourceCache
 from selflearn_core.probability_receipts import fingerprint
 from selflearn_core.store.capture_staging import CaptureStagingQuota, staging_namespace
 from selflearn_core.store.supabase_evidence import SupabaseEvidenceStore
@@ -139,6 +140,8 @@ def select_capture_factory(env, injected=None):
     except Exception:
         return _unavailable, _selection("supabase", False, False, "invalid_configuration")
 
+    forecast_sources = CaptureForecastSourceCache(origin, key) if protocol == "v2" else None
+
     @contextmanager
     def capture_factory():
         with ExitStack() as stack:
@@ -146,7 +149,8 @@ def select_capture_factory(env, injected=None):
                 store = SupabaseStore(origin, key)
                 journal_type = NFLCaptureApplicationJournal if protocol == "v2" else NFLCaptureDeliveryJournal
                 journal = stack.enter_context(journal_type(origin, key, transport=store.request,
-                    **({"max_run_seconds": 45} if protocol == "v2" else {})))
+                    **({"max_run_seconds": 45,
+                        "forecast_source_cache": forecast_sources} if protocol == "v2" else {})))
                 if protocol == "v1":
                     status = journal.status()
                     if (type(status) is not dict or set(status) != {"schema_version", "backend", "watermark"}

@@ -85,6 +85,8 @@ jobs:
           tests/postgres/test_learning_job_find_adapter.py
           tests/postgres/test_batched_object_adapter.py
           tests/postgres/test_capture_factory_preflight.py
+          tests/postgres/test_capture_application_api.py::test_warm_scoped_reader_rechecks_authority_and_commits_once
+          tests/postgres/test_capture_application_api.py::test_warm_scoped_generation_reader_detects_new_forecasts_before_grading
           tests/postgres/test_generation_proof_adapter.py -q -rs
       - name: Test hosted authorization, persistence contracts and test tooling
         run: python -m pytest tests packages/selflearn-core/tests/test_supabase_store.py --ignore=tests/postgres -q -rs
