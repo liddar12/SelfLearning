@@ -360,7 +360,7 @@ test('actual app old 401 cannot lock or replace a newer successful owner session
 
 test('real HTML uses CSP-compatible deferred external scripts, accessible locked controls and bounded responsive CSS (not layout acceptance)', () => {
   const scripts = [...HTML.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
-  assert.deepEqual(scripts.map(match => /\bsrc="([^"]+)"/.exec(match[1])?.[1]), ['/nfl-trace.js', '/app.js']);
+  assert.deepEqual(scripts.map(match => /\bsrc="([^"]+)"/.exec(match[1])?.[1]), ['/nfl-trace.js', '/eval-panels.js', '/app.js']);
   assert.ok(scripts.every(match => /\bdefer\b/.test(match[1]) && !match[2].trim()));
   assert.doesNotMatch(HTML, /\son[a-z]+\s*=|javascript:/i);
   assert.match(HTML, /<meta name="viewport" content="width=device-width, initial-scale=1">/);

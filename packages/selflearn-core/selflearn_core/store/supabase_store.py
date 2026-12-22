@@ -215,3 +215,27 @@ class SupabaseStore(StorageBackend):
 
     def status(self) -> dict:
         return self.request("POST", "/rest/v1/rpc/selflearn_status", data={})
+
+    def list_with_outcomes(self, *, task: Optional[str] = None, limit: int = 1000) -> list[dict]:
+        if not 1 <= limit <= 5000:
+            raise ValueError("limit must be between 1 and 5000")
+        rows: list[dict] = []
+        last = None
+        while len(rows) < limit:
+            page_limit = min(self.page_size, limit - len(rows))
+            query = {"select": "*,outcomes(*)", "order": "id.asc", "limit": page_limit}
+            if task is not None:
+                query["task"] = "eq." + task
+            if last is not None:
+                query["id"] = "gt." + last
+            batch = self.request("GET", "/rest/v1/predictions", query=query)
+            if not batch:
+                break
+            rows.extend(batch)
+            if len(batch) < page_limit:
+                break
+            last = batch[-1]["id"]
+        return rows
+
+    def nfl_evaluation_summary(self) -> dict:
+        return self.request("POST", "/rest/v1/rpc/selflearn_nfl_evaluation_summary_v1", data={})
