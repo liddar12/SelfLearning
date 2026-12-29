@@ -25,6 +25,7 @@ import uuid
 DATABASE = "selflearn_journal_test"
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = ROOT / "supabase/migrations/20261015222425_receipt_journal_v1.sql"
+BATCHED_COMMIT = ROOT / "supabase/migrations/20261229160000_batch_generation_commit_v1.sql"
 RPCS = {
     "append_receipt": "selflearn_journal_append_receipt_v1",
     "append_object": "selflearn_journal_append_object_v1",
@@ -351,6 +352,7 @@ class NativeConcurrencyTests(unittest.TestCase):
         if not sql.strip():
             raise RuntimeError("Receipt journal migration is empty")
         cls.pg.run(sql)
+        cls.pg.run(BATCHED_COMMIT.read_text(encoding="utf-8"))
 
     def label(self, suffix):
         return suffix + "-" + uuid.uuid4().hex

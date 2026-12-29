@@ -158,7 +158,7 @@ class NativeObservedConcurrencyTests(unittest.TestCase):
             "FROM pg_roles WHERE rolname='authenticator'));")
         if safe_roles != {"service": True, "anon": True, "authenticated": True, "authenticator": True}:
             raise RuntimeError("Observed native fixture roles are unsafe; existing roles were not changed")
-        for migration in (native.MIGRATION, ADDITIVE):
+        for migration in (native.MIGRATION, ADDITIVE, native.BATCHED_COMMIT):
             sql = migration.read_text(encoding="utf-8")
             if not sql.strip():
                 raise RuntimeError("Observed native gate refuses an empty migration")
